@@ -403,7 +403,7 @@ const PROJ_KEYS=["builder","project","address"];
 function applyProj(){Object.values(days).forEach(x=>{if(x&&typeof x==="object")PROJ_KEYS.forEach(k=>{x[k]=DEFAULTS[k]})})}
 function setProj(v){if(v&&typeof v==="object")PROJ_KEYS.forEach(k=>{if(typeof v[k]==="string")DEFAULTS[k]=v[k]})}
 /* Supabase connection. The publishable (anon) key is safe in the browser: Row Level Security only lets the owner's account read or write. */
-const APP_VERSION="v17";
+const APP_VERSION="v18";
 const SB_URL="https://atvukmvzjnyyvblrjorx.supabase.co";
 const SB_KEY="sb_publishable_7qcokDz_vp1NiFugeHNfxQ_ancigAFg";
 const AUTH_KEY="siteDiary.auth";
@@ -426,6 +426,9 @@ const idb=(()=>{let p=null;const open=()=>p||(p=new Promise((res,rej)=>{const r=
   const run=(mode,fn)=>open().then(db=>new Promise((res,rej)=>{const t=db.transaction("photos",mode),s=t.objectStore("photos"),q=fn(s);t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)}));
   return {get:k=>run("readonly",s=>s.get(k)).catch(()=>null),set:(k,v)=>run("readwrite",s=>s.put(v,k)),del:k=>run("readwrite",s=>s.delete(k)).catch(()=>{}),clear:()=>run("readwrite",s=>s.clear()).catch(()=>{})}})();
 const photoURLs={};
+/* Day photos plus delivery photos (delivery ones labelled), for the preview, PDF and text. */
+const delLabel=r=>`${r.dir||"Delivery"}: ${r.type||"-"}`;
+const dayPhotos=d=>[...(d.photos||[]),...(d.deliveries||[]).flatMap(r=>(r.photos||[]).map(p=>({...p,caption:delLabel(r)+(p.caption?` - ${p.caption}`:"")})))];
 async function photoBlob(p){
   let b=await idb.get(p.id);if(b)return b;
   if(!sb||!p.path)throw new Error("no photo");
@@ -435,7 +438,8 @@ async function photoBlob(p){
 async function photoURL(p){if(photoURLs[p.id])return photoURLs[p.id];const b=await photoBlob(p);return photoURLs[p.id]=URL.createObjectURL(b)}
 function fillPhotos(root){root.querySelectorAll("img[data-pid]").forEach(im=>{const p=findPhoto(im.dataset.pid);if(!p)return;
   photoURL(p).then(u=>{im.src=u}).catch(()=>{im.alt="Photo not on this phone yet";im.removeAttribute("src")})})}
-function findPhoto(id){for(const k in days){const d=days[k];const p=d&&Array.isArray(d.photos)&&d.photos.find(x=>x.id===id);if(p)return p}
+function findPhoto(id){for(const k in days){const d=days[k];const p=d&&Array.isArray(d.photos)&&d.photos.find(x=>x.id===id);if(p)return p;
+    for(const r of (d&&Array.isArray(d.deliveries)?d.deliveries:[])){const q=(r.photos||[]).find(x=>x.id===id);if(q)return q}}
   for(const k of ["d","v"])for(const x of Object.values(reg[k])){const p=(x.photos||[]).find(z=>z.id===id);if(p)return p}return null}
 const uuid=()=>{if(crypto.randomUUID)return crypto.randomUUID();const b=crypto.getRandomValues(new Uint8Array(16));b[6]=b[6]&15|64;b[8]=b[8]&63|128;const h=[...b].map(x=>x.toString(16).padStart(2,"0")).join("");return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`};
 
@@ -600,7 +604,9 @@ function riskCards(editable){
 function deliveryList(){
   const d=day();
   if(!d.deliveries.length)return `<div class="empty">No deliveries logged.</div>`;
-  return `<div class="dl">${d.deliveries.map((r,i)=>`<div class="it"><span>${esc(r.dir||"Delivery")}: ${esc(r.type||"-")}<br><small>${esc(r.arrive||"--:--")} to ${esc(r.depart||"--:--")}</small></span><button class="del" data-ddel="${i}">Remove</button></div>`).join("")}</div>`;
+  return `<div class="dl">${d.deliveries.map((r,i)=>`<div class="it" style="flex-wrap:wrap"><span>${esc(r.dir||"Delivery")}: ${esc(r.type||"-")}<br><small>${esc(r.arrive||"--:--")} to ${esc(r.depart||"--:--")}${(r.photos||[]).length?` · ${r.photos.length} photo${r.photos.length>1?"s":""}`:""}</small></span>
+    <span style="display:flex;gap:14px"><button class="del" data-dedit="${i}" style="color:var(--ink)">Edit</button><button class="del" data-ddel="${i}">Remove</button></span>
+    ${(r.photos||[]).length?`<div class="dth" style="flex-basis:100%;display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${r.photos.map(p=>`<img data-pid="${esc(p.id)}" data-dview="${esc(p.id)}" alt="${esc(p.caption||"Delivery photo")}" style="width:64px;height:64px;object-fit:cover;border-radius:8px;background:var(--line)">`).join("")}</div>`:""}</div>`).join("")}</div>`;
 }
 function photoGrid(){
   const d=day();
@@ -612,7 +618,11 @@ function wireLists(root){
   const d=day();
   root.querySelectorAll("[data-rdel]").forEach(b=>b.onclick=()=>{d.risks.splice(b.dataset.rdel,1);queueSave();render()});
   root.querySelectorAll("[data-redit]").forEach(b=>b.onclick=()=>editRisk(d.risks[b.dataset.redit]));
-  root.querySelectorAll("[data-ddel]").forEach(b=>b.onclick=()=>{d.deliveries.splice(b.dataset.ddel,1);queueSave();render()});
+  root.querySelectorAll("[data-ddel]").forEach(b=>b.onclick=()=>{const r=d.deliveries[b.dataset.ddel];
+    if(r&&(r.photos||[]).length&&!confirm("Remove this delivery and its photos?"))return;
+    d.deliveries.splice(b.dataset.ddel,1);dropPhotos((r&&r.photos)||[]);queueSave();render()});
+  root.querySelectorAll("[data-dedit]").forEach(b=>b.onclick=()=>{if(d.completed){toast("This day is completed. Reopen it to make changes.");return}deliveryFlow(+b.dataset.dedit)});
+  root.querySelectorAll("[data-dview]").forEach(im=>im.onclick=()=>{const p=findPhoto(im.dataset.dview);if(!im.src||!p)return;sheet("",`<img class="pv" src="${esc(im.src)}" alt=""><div>${esc(p.caption||"")}</div>`,null)});
   root.querySelectorAll("[data-pdel]").forEach(b=>b.onclick=()=>{const p=d.photos.splice(b.dataset.pdel,1)[0];
     if(p){outbox.uploads=outbox.uploads.filter(x=>x!==p.id);if(p.path)outbox.removes.push(p.path);saveOutbox();idb.del(p.id);if(photoURLs[p.id]){URL.revokeObjectURL(photoURLs[p.id]);delete photoURLs[p.id]}}
     queueSave();render()});
@@ -946,7 +956,8 @@ function previewHTML(d,id){
   const chips=CREW.filter(n=>d.crew[n]).map(n=>`<span class="rp-chip">${esc(n)} <b>${d.crew[n]}</b></span>`).join("")+`<span class="rp-chip dk">Total <b>${total(d)}</b></span>`;
   const risks=d.risks.length?d.risks.map(r=>`<div class="rp-risk"><div class="rp-rt"><b>${esc(r.name)}</b><span class="rp-lv ${lv(r)}">${esc(sevLabel(r.level).toUpperCase())}</span></div>${(r.controls||[]).length?`<ul>${r.controls.map(c=>`<li>${esc(c)}</li>`).join("")}</ul>`:""}</div>`).join(""):'<div class="rp-e">No risks recorded.</div>';
   const dels=d.deliveries.length?`<table class="rp-t"><thead><tr><th>Type</th><th>Delivery / return</th><th>Arrive</th><th>Depart</th></tr></thead><tbody>${d.deliveries.map(r=>`<tr><td>${esc(r.type||"-")}</td><td>${esc(r.dir||"Delivery")}</td><td>${esc(r.arrive||"--:--")}</td><td>${esc(r.depart||"--:--")}</td></tr>`).join("")}</tbody></table>`:'<div class="rp-e">No deliveries.</div>';
-  const photos=d.photos.length?sec("Photos",`<div class="rp-ph">${d.photos.map((p,i)=>`<figure><img data-pid="${esc(p.id)}" data-pv="${i}" alt="${esc(p.caption||"Site photo")}"><figcaption>${p.time?`<b>${esc(p.time)}</b> `:""}${esc(p.caption||"")}</figcaption></figure>`).join("")}</div>`):"";
+  const aph=dayPhotos(d);
+  const photos=aph.length?sec("Photos",`<div class="rp-ph">${aph.map((p,i)=>`<figure><img data-pid="${esc(p.id)}" data-pv="${i}" alt="${esc(p.caption||"Site photo")}"><figcaption>${p.time?`<b>${esc(p.time)}</b> `:""}${esc(p.caption||"")}</figcaption></figure>`).join("")}</div>`):"";
   return `<article class="rp" aria-label="Site diary preview">
     <div class="rp-hd"><img src="${LOGO}" alt="Transform Group"><img src="${HFULL}" alt="Hindmarsh"></div>
     <div class="rp-rule"></div>
@@ -975,7 +986,7 @@ function renderPreview(d){
   <button class="btn primary" id="pdfDay" type="button" style="min-height:54px;font-size:17px">Make PDF of this day</button>`;
   $("#reopenBtn").onclick=()=>{d.completed=false;queueSave();render();scrollTo(0,0);toast("Day reopened")};
   $("#pdfDay").onclick=()=>{exFrom=cur;exTo="";exFresh=true;exM=cur.slice(0,7);exportSheet()};
-  $("#app").querySelectorAll("[data-pv]").forEach(im=>im.onclick=()=>{const p=d.photos[im.dataset.pv];if(!im.src)return;sheet("",`<img class="pv" src="${esc(im.src)}" alt=""><div>${esc(p.caption)}</div>`,null)});
+  $("#app").querySelectorAll("[data-pv]").forEach(im=>im.onclick=()=>{const p=dayPhotos(d)[im.dataset.pv];if(!im.src)return;sheet("",`<img class="pv" src="${esc(im.src)}" alt=""><div>${esc(p.caption)}</div>`,null)});
   wireRegRows($("#app"));
   fillPhotos($("#app"));
   status(...(status.last||["Loading"]));
@@ -1068,22 +1079,48 @@ function delayFlow(){
 }
 const halfNow=()=>{const n=new Date();return String(n.getHours()).padStart(2,"0")+":"+(n.getMinutes()<30?"00":"30")};
 const timeOpts=(sel,blank)=>(blank?`<option value="">--:--</option>`:"")+HALF.map(t=>`<option${t===sel?" selected":""}>${t}</option>`).join("");
-function deliveryFlow(){
-  const NEW="__new__";
-  sheet("Log a delivery or return",`<label>Delivery or return<select id="dk"><option>Delivery</option><option>Return</option></select></label>
-    <div class="row"><label>Arrival (24 h)<select id="da">${timeOpts(halfNow(),false)}</select></label>
-    <label>Departure (24 h)<select id="dd">${timeOpts("",true)}</select></label></div>
-    <label>Type<select id="dty"><option value="" selected>Select delivery type</option><option value="${NEW}">+ New type</option>${delTypes.map((t,i)=>`<option value="${i}">${esc(t)}</option>`).join("")}</select></label>
+function deliveryFlow(idx){
+  const NEW="__new__",old=idx!=null?day().deliveries[idx]:null;
+  const ph=old?(old.photos||[]).map(p=>({...p})):[],added=[],removed=[];let saved=false;
+  const dOpt=v=>["Delivery","Return"].map(o=>`<option${o===v?" selected":""}>${o}</option>`).join("");
+  const tIdx=old?delTypes.findIndex(t=>t===old.type):-1;
+  sheet(old?"Edit delivery or return":"Log a delivery or return",`<label>Delivery or return<select id="dk">${dOpt(old?old.dir:"Delivery")}</select></label>
+    <div class="row"><label>Arrival (24 h)<select id="da">${timeOpts(old?old.arrive:halfNow(),false)}</select></label>
+    <label>Departure (24 h)<select id="dd">${timeOpts(old?old.depart:"",true)}</select></label></div>
+    <label>Type<select id="dty"><option value=""${old&&tIdx<0&&old.type?"":" selected"}>Select delivery type</option><option value="${NEW}">+ New type</option>${old&&tIdx<0&&old.type?`<option value="__old__" selected>${esc(old.type)}</option>`:""}${delTypes.map((t,i)=>`<option value="${i}"${i===tIdx?" selected":""}>${esc(t)}</option>`).join("")}</select></label>
     <div id="dnw" hidden style="display:flex;flex-direction:column;gap:12px"><label>New type<input type="text" id="dn" placeholder="Example: Formply sheets"></label>
-    <label class="chk"><input type="checkbox" id="dsv" checked>Save to my standard list</label></div>`,"Add to today",b=>{
+    <label class="chk"><input type="checkbox" id="dsv" checked>Save to my standard list</label></div>
+    <div><div class="lbl">Photos (optional)</div><div class="photos" id="dPh"></div>
+      <div class="btns" style="margin-top:8px"><label class="btn" style="flex-direction:row;align-items:center;color:var(--ink)">Take photo<input type="file" accept="image/*" capture="environment" id="dFc" hidden></label>
+      <label class="btn" style="flex-direction:row;align-items:center;color:var(--ink)">From gallery<input type="file" accept="image/*" id="dFg" hidden multiple></label></div></div>`,old?"Save":"Add to today",b=>{
     const sel=b.querySelector("#dty").value,isNew=sel===NEW;
     if(sel===""){toast("Select a delivery type first");return false}
-    const type=isNew?b.querySelector("#dn").value.trim():delTypes[sel];
+    const type=isNew?b.querySelector("#dn").value.trim():sel==="__old__"?old.type:delTypes[sel];
     if(!type){toast("Add what the type is");return false}
     if(isNew&&b.querySelector("#dsv").checked&&!delTypes.some(t=>t.toLowerCase()===type.toLowerCase())){delTypes=[...delTypes,type];saveDelTypes()}
-    day().deliveries.push({dir:b.querySelector("#dk").value,arrive:b.querySelector("#da").value,depart:b.querySelector("#dd").value,type});
+    ph.forEach(p=>{const t=b.querySelector(`[data-dpc="${p.id}"]`);if(t)p.caption=t.value.trim();delete p._new});
+    const r={dir:b.querySelector("#dk").value,arrive:b.querySelector("#da").value,depart:b.querySelector("#dd").value,type,photos:ph};
+    if(old)day().deliveries[idx]=r;else day().deliveries.push(r);
+    added.forEach(pid=>{if(ph.some(p=>p.id===pid)&&!outbox.uploads.includes(pid))outbox.uploads.push(pid)});
+    dropPhotos(removed);saved=true;
     queueSave();render();
-  },b=>{b.querySelector("#dty").onchange=e=>{b.querySelector("#dnw").hidden=e.target.value!==NEW}});
+  },b=>{
+    const g=s=>b.querySelector(s),u=storedUser();
+    g("#dty").onchange=e=>{g("#dnw").hidden=e.target.value!==NEW};
+    const dlg=$("#dlg");const onClose=()=>{dlg.removeEventListener("close",onClose);if(!saved)added.forEach(pid=>idb.del(pid))};dlg.addEventListener("close",onClose);
+    const draw=()=>{const box=g("#dPh");
+      box.innerHTML=ph.map(p=>`<div class="photo"><img data-dpi="${esc(p.id)}" alt="${esc(p.caption||"Delivery photo")}"><textarea data-dpc="${esc(p.id)}" rows="2" placeholder="Add a description (optional)">${esc(p.caption||"")}</textarea><button type="button" data-dpr="${esc(p.id)}">Remove</button></div>`).join("")||'<div class="empty">No photos yet. Example: the docket or the load.</div>';
+      box.querySelectorAll("[data-dpi]").forEach(im=>{const p=ph.find(z=>z.id===im.dataset.dpi);photoURL(p).then(x=>{im.src=x}).catch(()=>{im.alt="Photo not on this phone yet"})});
+      box.querySelectorAll("[data-dpc]").forEach(t=>t.oninput=()=>{const p=ph.find(z=>z.id===t.dataset.dpc);if(p)p.caption=t.value});
+      box.querySelectorAll("[data-dpr]").forEach(x=>x.onclick=()=>{const i=ph.findIndex(z=>z.id===x.dataset.dpr);if(i<0)return;const p=ph.splice(i,1)[0];
+        if(added.includes(p.id)){added.splice(added.indexOf(p.id),1);idb.del(p.id)}else removed.push(p);draw()})};
+    const addFiles=async files=>{if(!u){toast("Log in first");return}
+      for(const f of files){try{const blob=await shrink(f),pid=uuid();await idb.set(pid,blob);added.push(pid);
+        ph.push({id:pid,path:`${u.id}/${cur}/${pid}.jpg`,caption:"",time:nowT()})}catch(e){toast("Could not read that photo")}}
+      draw()};
+    g("#dFc").onchange=e=>{addFiles([...e.target.files]);e.target.value=""};g("#dFg").onchange=e=>{addFiles([...e.target.files]);e.target.value=""};
+    draw();
+  });
 }
 
 function editRisk(r){
@@ -1172,6 +1209,7 @@ function riskFlow(){
 }
 
 /* ---------- photos ---------- */
+function dropPhotos(list){list.forEach(p=>{outbox.uploads=outbox.uploads.filter(x=>x!==p.id);if(p.path&&!p._new)outbox.removes.push(p.path);idb.del(p.id);if(photoURLs[p.id]){URL.revokeObjectURL(photoURLs[p.id]);delete photoURLs[p.id]}});saveOutbox()}
 function shrink(file,max=1600,q=.82){
   return new Promise((res,rej)=>{
     const img=new Image(),u=URL.createObjectURL(file);
@@ -1244,7 +1282,7 @@ function asText(id){
   L.push("",`CONCRETE POUR: ${d.pour||"-"}`,"","DELIVERIES");
   if(d.deliveries.length)d.deliveries.forEach(r=>L.push(`  ${r.dir||"Delivery"}: ${r.type||""}  (${r.arrive||"--:--"} to ${r.depart||"--:--"})`));else L.push("  -");
   L.push("",`SITE ACTIVITY: ${d.activity||"-"}`,`DECK AND VERTICALS HANDOVER: ${d.handover||"-"}`,`VARIATIONS: ${regDay("v",id).map(regLineV).join("; ")||"-"}`,`DELAYS: ${regDelayLines(id).join("; ")||"-"}`,`ACCIDENTS / INJURIES: ${d.accidents||"-"}`);
-  if(d.photos.length){L.push("","PHOTOS");d.photos.forEach((p,i)=>L.push(`  ${i+1}. ${p.caption||"(no caption)"}`))}
+  if(dayPhotos(d).length){L.push("","PHOTOS");dayPhotos(d).forEach((p,i)=>L.push(`  ${i+1}. ${p.caption||"(no caption)"}`))}
   return L.join("\n");
 }
 const clean=s=>String(s==null?"":s).replace(/[‘’]/g,"'").replace(/[“”]/g,'"').replace(/[–—]/g,"-").replace(/[^\x09\x0A\x0D\x20-\x7E -ÿ]/g,"");
@@ -1353,12 +1391,12 @@ async function buildPDFNew(ids){
     textBox("Delays",regDelayLines(did).join("\n"));
     textBox("Variations",regDay("v",did).map(regLineV).join("\n"));
     // photos
-    if(d.photos.length){
+    if(dayPhotos(d).length){const dph=dayPhotos(d);
       newPage();header();title("Photos",nice(did)+"   |   "+(d.project||""));
       const bw=(CW-5)/2,bh=68;
-      for(let i=0;i<d.photos.length;i+=2){
+      for(let i=0;i<dph.length;i+=2){
         const items=[];
-        for(const p of d.photos.slice(i,i+2)){let im=null;try{im=await photoData(p)}catch(e){}
+        for(const p of dph.slice(i,i+2)){let im=null;try{im=await photoData(p)}catch(e){}
           font("bold",9);const tw=p.time?doc.getTextWidth(p.time)+2:0;font("normal",9);
           items.push({im,p,tw,cap:split(p.caption||"",bw-tw-1)})}
         const lines=Math.max(1,...items.map(t=>t.cap.length)),rh=bh+4+lines*4.2+6;
@@ -1408,12 +1446,12 @@ async function buildPDFOld(ids){
   head("Delays");para(d.delays);
   head("Ongoing delays");para(d.ongoing);
   head("Accidents / injuries");para(d.accidents);
-  if(d.photos.length){
+  if(dayPhotos(d).length){const dph=dayPhotos(d);
     doc.addPage();y=M;head("Photos");const bw=(CW-6)/2,bh=66;
-    for(let i=0;i<d.photos.length;i+=2){
+    for(let i=0;i<dph.length;i+=2){
       doc.setFont("helvetica","normal");doc.setFontSize(9);doc.setTextColor(29,31,34);
       const items=[];
-      for(const p of d.photos.slice(i,i+2)){let im=null;try{im=await photoData(p)}catch(e){}
+      for(const p of dph.slice(i,i+2)){let im=null;try{im=await photoData(p)}catch(e){}
         items.push({im,cap:doc.splitTextToSize(clean((p.time?p.time+"  ":"")+(p.caption||"")),bw)})}
       const lines=Math.max(...items.map(t=>t.cap.length)),rh=bh+8+lines*4;
       ensure(rh);
@@ -1478,7 +1516,8 @@ const rpVarsIn=(a,b)=>regSorted("v").filter(x=>x.raised_date>=a&&x.raised_date<=
 const rpHrsText=x=>x.status==="Ongoing"?"Ongoing":(delayHours(x)==null?"-":rpNum(delayHours(x)));
 /* photos with a derived tag and area (photos have no tag of their own) */
 function rpPhotos(a,b){const out=[];
-  rpDays(a,b).forEach(k=>{const d=rpDay(k);if(!d)return;(d.photos||[]).forEach(p=>out.push({p,date:k,tag:"Site activity",area:d.areas||"",caption:p.caption||"",sort:k+(p.time||"")}))});
+  rpDays(a,b).forEach(k=>{const d=rpDay(k);if(!d)return;(d.photos||[]).forEach(p=>out.push({p,date:k,tag:"Site activity",area:d.areas||"",caption:p.caption||"",sort:k+(p.time||"")}));
+    (d.deliveries||[]).forEach(r=>(r.photos||[]).forEach(p=>out.push({p,date:k,tag:"Delivery",area:d.areas||"",caption:delLabel(r)+(p.caption?` - ${p.caption}`:""),sort:k+(p.time||"")})))});
   rpDelaysIn(a,b).forEach(x=>(x.photos||[]).forEach(p=>out.push({p,date:x.start_date,tag:"Delay",area:x.area||"",caption:(p.caption||x.description||"")+` (${refLabel("d",x)})`,sort:x.start_date+(p.time||"")})));
   rpVarsIn(a,b).forEach(x=>(x.photos||[]).forEach(p=>out.push({p,date:x.raised_date,tag:"Variation",area:x.area||"",caption:(p.caption||x.description||"")+` (${refLabel("v",x)})`,sort:x.raised_date+(p.time||"")})));
   return out.sort((m,n)=>m.sort.localeCompare(n.sort))}
